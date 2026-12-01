@@ -46,7 +46,8 @@ MODULE Motion
       !// Transport selection (Socket vs PLC forwarding)
       !// TRUE  -> run PLC_SERVER\plc_step loop (PC->PLC->Robot)
       !// FALSE -> keep legacy socket server loop
-      PERS bool use_plc_forwarding:=TRUE;
+      !PERS bool use_plc_forwarding:=TRUE;  !real cell (Siemens PLC connected)
+      PERS bool use_plc_forwarding:=FALSE;  !RobotStudio virtual controller (no PLC I/O)
 
       !//PC communication
       VAR socketdev clientSocket_motion;
@@ -67,9 +68,8 @@ MODULE Motion
       VAR num j;
       VAR string tempStr:="";
 
-      !PERS string ipController:= "192.168.8.100"; !robot default IP
-      !PERS string ipController:= "127.0.0.1"; !virtual IP
-      PERS string ipController:="192.168.0.104";
+      !PERS string ipController:="192.168.0.104"; !real IRC5
+      PERS string ipController:="127.0.0.1";      !RobotStudio virtual controller
       !local IP for testing in simulation
       PERS num serverPort:=5010;
 

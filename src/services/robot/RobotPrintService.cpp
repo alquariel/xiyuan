@@ -11,6 +11,7 @@ RobotPrintService::RobotPrintService(const RobotConfig& robotConfig,
       uploadState_(uploadState),
       socket_(*ownedSocket_),
       plcPrint_(*ownedPrintSignals_) {
+    plcEnabled_ = robotConfig.transportType.compare(QStringLiteral("plc"), Qt::CaseInsensitive) == 0;
 }
 
 RobotPrintService::RobotPrintService(IPrintUploadState& uploadState,
@@ -65,6 +66,13 @@ void RobotPrintService::startPrint() {
         return;
     }
 
+    if (!plcEnabled_) {
+        stopFlag_ = false;
+        pauseFlag_ = false;
+        emit messageRequested("Success", "MOD filename sent (PLC handshake skipped for socket transport).");
+        return;
+    }
+
     const PlcResult plcResult = plcPrint_.startPrint(true);
     if (!plcResult.ok) {
         reportPlcFailure("start print", plcResult);
@@ -77,6 +85,15 @@ void RobotPrintService::startPrint() {
 }
 
 void RobotPrintService::pausePrint() {
+    if (!plcEnabled_) {
+        pauseFlag_ = true;
+        if (socket_.isConnected()) {
+            reportOptionalSocketFailure("pause side message", socket_.sendPause());
+        }
+        emit messageRequested("Success", "Print paused.");
+        return;
+    }
+
     const PlcResult plcResult = plcPrint_.pausePrint(true);
     if (!plcResult.ok) {
         reportPlcFailure("pause print", plcResult);
@@ -91,6 +108,15 @@ void RobotPrintService::pausePrint() {
 }
 
 void RobotPrintService::continuePrint() {
+    if (!plcEnabled_) {
+        pauseFlag_ = false;
+        if (socket_.isConnected()) {
+            reportOptionalSocketFailure("continue side message", socket_.sendContinue());
+        }
+        emit messageRequested("Success", "Print continued.");
+        return;
+    }
+
     const PlcResult plcResult = plcPrint_.resumePrint(true);
     if (!plcResult.ok) {
         reportPlcFailure("continue print", plcResult);
@@ -105,6 +131,16 @@ void RobotPrintService::continuePrint() {
 }
 
 void RobotPrintService::stopPrint() {
+    if (!plcEnabled_) {
+        stopFlag_ = true;
+        pauseFlag_ = false;
+        if (socket_.isConnected()) {
+            reportOptionalSocketFailure("stop side message", socket_.sendStop());
+        }
+        emit messageRequested("Success", "Print stopped.");
+        return;
+    }
+
     const PlcResult plcResult = plcPrint_.stopPrint(true);
     if (!plcResult.ok) {
         reportPlcFailure("stop print", plcResult);

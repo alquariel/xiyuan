@@ -1,8 +1,10 @@
 #include "app/AppConfig.h"
 
+#include <QByteArray>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QList>
 
 namespace {
 QString readString(const QJsonObject& object, const QString& key, const QString& fallback) {
@@ -13,6 +15,11 @@ QString readString(const QJsonObject& object, const QString& key, const QString&
 int readInt(const QJsonObject& object, const QString& key, int fallback) {
     const QJsonValue value = object.value(key);
     return value.isDouble() ? value.toInt() : fallback;
+}
+
+double readSignedDouble(const QJsonObject& object, const QString& key, double fallback) {
+    const QJsonValue value = object.value(key);
+    return value.isDouble() ? value.toDouble() : fallback;
 }
 
 bool readBool(const QJsonObject& object, const QString& key, bool fallback) {
@@ -104,6 +111,26 @@ QString readNonEmptyString(AppConfig& config,
     }
     return parsed;
 }
+
+// Drops full-line "//" comments so env_config.json can keep two parallel
+// values (real robot / virtual controller) and switch by commenting a line.
+// Only lines whose first non-space characters are "//" are removed, so URLs
+// inside string values are never touched. A commented-out member line must
+// keep its trailing comma so the file stays valid when it is re-enabled.
+QByteArray stripLineComments(const QByteArray& input) {
+    QByteArray output;
+    output.reserve(input.size());
+    const QList<QByteArray> lines = input.split('\n');
+    for (const QByteArray& line : lines) {
+        if (line.trimmed().startsWith("//")) {
+            output.append('\n');
+            continue;
+        }
+        output.append(line);
+        output.append('\n');
+    }
+    return output;
+}
 }
 
 AppConfig AppConfig::load(const AppPaths& paths) {
@@ -116,7 +143,7 @@ AppConfig AppConfig::load(const AppPaths& paths) {
     }
 
     QJsonParseError error;
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    const QJsonDocument document = QJsonDocument::fromJson(stripLineComments(file.readAll()), &error);
     if (error.error != QJsonParseError::NoError) {
         config.warnings_ << QString("Could not parse env_config.json: %1").arg(error.errorString());
         return config;
@@ -184,6 +211,7 @@ AppConfig AppConfig::load(const AppPaths& paths) {
     config.ftp.port = readInt(ftp, "port", config.ftp.port);
     config.ftp.user = readString(ftp, "user", config.ftp.user);
     config.ftp.password = readString(ftp, "password", config.ftp.password);
+    config.ftp.localHomeDir = readString(ftp, "local_home_dir", config.ftp.localHomeDir);
 
     const QJsonObject plc = root.value("plc").toObject();
     config.plc.ip = readString(plc, "ip", config.plc.ip);
@@ -447,6 +475,8 @@ AppConfig AppConfig::load(const AppPaths& paths) {
     config.egmPressure.rampRateMmPerS = readPositiveDouble(
         config, egmPressure, "ramp_rate_mm_per_s", config.egmPressure.rampRateMmPerS,
         "egm_pressure.ramp_rate_mm_per_s");
+    config.egmPressure.manualZCorrMm = readSignedDouble(
+        egmPressure, "manual_z_corr_mm", config.egmPressure.manualZCorrMm);
 
     config.loaded_ = true;
     return config;

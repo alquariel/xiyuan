@@ -59,6 +59,11 @@ struct FtpConfig {
     int port = 21;
     QString user = "Default User";
     QString password = "robotics";
+
+    // When non-empty, MOD upload copies the selected file into this controller
+    // HOME folder instead of using FTP. RobotStudio virtual controllers do not
+    // expose an FTP server on port 21, so virtual debugging uses a local copy.
+    QString localHomeDir;
 };
 
 struct PlcConfig {
@@ -237,6 +242,11 @@ struct EgmPressureConfig {
     double dzMaxPerCycleMm = 0.1;
     double staleTimeoutMs = 300.0;
     double rampRateMmPerS = 5.0;
+
+    // Debug only: when non-zero, bypass the PI/PID law and drive z_corr to this
+    // constant value (still clamped to +/-zMaxMm and rate-limited per cycle).
+    // Used for RobotStudio virtual-controller open-loop checks. 0 = disabled.
+    double manualZCorrMm = 0.0;
 };
 
 class AppConfig {

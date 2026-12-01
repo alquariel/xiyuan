@@ -87,6 +87,8 @@ private:
 
     // 只在 EGM 工作线程内访问。
     PressurePiController pi_;
+    // 仅调试用：手动 z_corr 覆盖的当前输出。
+    double manualOutputMm_ = 0.0;
     std::chrono::steady_clock::time_point lastFrameAt_{};
 
     bool listening_ = false;

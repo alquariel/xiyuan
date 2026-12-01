@@ -39,6 +39,7 @@ public:
 
 private:
     bool validateSelectedFile(const QString& localFilePath);
+    bool copyToLocalHome(const QString& localFilePath);
     void clearUploadState();
     void setUploadState(const QString& localFilePath, const QString& remoteFilename);
 

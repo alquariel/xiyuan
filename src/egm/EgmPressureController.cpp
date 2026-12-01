@@ -220,6 +220,18 @@ double EgmPressureController::computeCorrection(const EgmRobotFrame& frame, doub
         zeroRequested_ = false;
     }
 
+    // 仅调试：手动 z_corr 覆盖（RobotStudio 虚拟控制器开环验证）。
+    // 只有页签上"启用修正"后才会生效，且仍受 zMax 限幅与每周期变化量限制。
+    if (enabled && config_.manualZCorrMm != 0.0) {
+        const double target = std::clamp(config_.manualZCorrMm, -config_.zMaxMm, config_.zMaxMm);
+        const double step = std::max(0.001, config_.dzMaxPerCycleMm);
+        manualOutputMm_ = (manualOutputMm_ < target)
+                              ? std::min(target, manualOutputMm_ + step)
+                              : std::max(target, manualOutputMm_ - step);
+        return manualOutputMm_;
+    }
+    manualOutputMm_ = 0.0;
+
     pi_.setConfig(piConfig);
     if (zero) {
         pi_.reset();

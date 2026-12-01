@@ -59,4 +59,8 @@ private:
     bool linkState_ = false;
     bool pauseFlag_ = false;
     bool stopFlag_ = true;
+    // transport.type == "plc" uses the PLC handshake. Any other value
+    // (e.g. "socket") drives the robot over the socket only, which is what
+    // RobotStudio virtual-controller debugging needs.
+    bool plcEnabled_ = true;
 };

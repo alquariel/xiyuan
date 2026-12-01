@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 
@@ -34,8 +35,19 @@ bool FtpService::uploadSucceeded() const {
 
 QString FtpService::defaultModDirectory() {
     const QString appDir = QCoreApplication::applicationDirPath();
-    const QString modDir = QDir(appDir).filePath("mod_files");
-    return QDir(modDir).exists() ? modDir : appDir;
+    // Prefer the repository path-file folder: running from build/ resolves
+    // "../rapid/HOME" to <repo>/rapid/HOME.
+    const QStringList candidates = {
+        QDir(appDir).absoluteFilePath("../rapid/HOME"),
+        QDir(appDir).absoluteFilePath("rapid/HOME"),
+        QDir(appDir).absoluteFilePath("mod_files"),
+    };
+    for (const QString& candidate : candidates) {
+        if (QDir(candidate).exists()) {
+            return QDir(candidate).absolutePath();
+        }
+    }
+    return appDir;
 }
 
 void FtpService::openLocus() {
@@ -60,6 +72,13 @@ bool FtpService::uploadSelectedFile(const QString& localFilePath) {
     if (!validateSelectedFile(localFilePath)) {
         clearUploadState();
         return false;
+    }
+
+    // RobotStudio virtual controllers do not expose an FTP server on port 21.
+    // When a local controller HOME folder is configured, copy the file there
+    // instead so LOAD_MOD can still find it.
+    if (!config_.localHomeDir.trimmed().isEmpty()) {
+        return copyToLocalHome(localFilePath);
     }
 
     if (uploader_ == nullptr) {
@@ -93,6 +112,42 @@ bool FtpService::uploadSelectedFile(const QString& localFilePath) {
     setUploadState(fileInfo.absoluteFilePath(), remoteFilename);
     emit messageRequested(QStringLiteral("FTP Upload"),
                           QStringLiteral("Path file uploaded successfully: %1").arg(remoteFilename));
+    return true;
+}
+
+bool FtpService::copyToLocalHome(const QString& localFilePath) {
+    const QFileInfo fileInfo(localFilePath);
+    const QString remoteFilename = fileInfo.fileName();
+    const QDir homeDir(config_.localHomeDir.trimmed());
+    if (!homeDir.exists()) {
+        clearUploadState();
+        emit messageRequested(
+            QStringLiteral("FTP Upload"),
+            QStringLiteral("Controller HOME folder does not exist: %1").arg(homeDir.absolutePath()));
+        return false;
+    }
+
+    const QString targetPath = homeDir.absoluteFilePath(remoteFilename);
+    if (QFileInfo::exists(targetPath) && !QFile::remove(targetPath)) {
+        clearUploadState();
+        emit messageRequested(
+            QStringLiteral("FTP Upload"),
+            QStringLiteral("Could not replace existing controller file: %1").arg(targetPath));
+        return false;
+    }
+
+    if (!QFile::copy(fileInfo.absoluteFilePath(), targetPath)) {
+        clearUploadState();
+        emit messageRequested(
+            QStringLiteral("FTP Upload"),
+            QStringLiteral("Could not copy MOD file to controller HOME: %1").arg(targetPath));
+        return false;
+    }
+
+    setUploadState(fileInfo.absoluteFilePath(), remoteFilename);
+    emit messageRequested(
+        QStringLiteral("FTP Upload"),
+        QStringLiteral("Path file copied to controller HOME: %1").arg(remoteFilename));
     return true;
 }
 
