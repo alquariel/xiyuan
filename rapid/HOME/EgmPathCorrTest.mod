@@ -13,16 +13,25 @@ MODULE EgmPathCorrTest
       !        External Motion Interface Data : pathCorr
       !        UdpUc device                   : UCdevice
       !        EGM sample rate                : 48 ms
+      !        EGM pass count                 : 6
+      !        tcp                            :xyktool
+      !        wobj                           :wobj0
       !   3) The PC EGM server (EGM tab, Start Listening) must already be
       !      running before EGMGetId / EGMSetupUC are executed, otherwise
       !      the robot raises ERR_UDPUC_COMM.
       !   4) "ROB_1" must be the mechanical unit name in the virtual station.
+      !   5) Never split the test path with intermediate "fine" stops: a fine
+      !      termination pauses the EGM stream between EGMMoveL instructions
+      !      and the controller can raise 41830 on the next send.
       ! ------------------------------------------------------------------
 
       VAR egmident egmTestId;
       CONST string egmTestCfgName:="pathCorr";
       CONST string egmTestDevice:="UCdevice";
       CONST num egmTestRate:=48;
+      ! Single continuous segment along world X. 80 mm at v5 is about 16 s
+      ! (~330 EGM frames). Flip the sign if the robot is close to a limit.
+      CONST num egmTestLengthMm:=80;
 
       PROC file_attributes()
             ! Empty on purpose; see header comment.
@@ -30,21 +39,15 @@ MODULE EgmPathCorrTest
 
       PROC main_task()
             VAR robtarget pStart;
-            VAR robtarget pMid;
             VAR robtarget pEnd;
 
-            ! Short straight test path relative to the current TCP pose.
-            ! Move in world -X (towards the robot base), 20 mm + 20 mm:
-            !   - horizontal, so the path is never parallel to the tool Z axis
-            !     (otherwise 50058 tool coordinate system error),
-            !   - towards the base, so axis 3 is not pushed into its limit
-            !     (otherwise 50050 / 50436 / 50026 near singularity).
-            ! The robot must still be jogged to a normal mid-range pose first.
+            ! Straight horizontal test path relative to the current TCP pose.
+            ! Horizontal keeps the path perpendicular to the tool Z axis
+            ! (otherwise 50058), and 80 mm is short enough to stay inside the
+            ! working range from a normal mid-range pose.
             pStart:=CRobT(\Tool:=currentTool\WObj:=wobj0);
-            pMid:=Offs(pStart,-20,0,0);
-            pEnd:=Offs(pStart,-40,0,0);
+            pEnd:=Offs(pStart,egmTestLengthMm,0,0);
             TPWrite "EGM TEST start X/Y/Z = "+NumToStr(pStart.trans.x,3)+" / "+NumToStr(pStart.trans.y,3)+" / "+NumToStr(pStart.trans.z,3);
-            TPWrite "EGM TEST mid   X/Y/Z = "+NumToStr(pMid.trans.x,3)+" / "+NumToStr(pMid.trans.y,3)+" / "+NumToStr(pMid.trans.z,3);
             TPWrite "EGM TEST end   X/Y/Z = "+NumToStr(pEnd.trans.x,3)+" / "+NumToStr(pEnd.trans.y,3)+" / "+NumToStr(pEnd.trans.z,3);
 
             EGMGetId egmTestId;
@@ -56,8 +59,10 @@ MODULE EgmPathCorrTest
             ! zero-distance MoveL raises 50501 (short distance motion), which is
             ! unrecoverable and stops the task. EGM correction starts from the
             ! current pose on the first EGMMoveL.
-            EGMMoveL egmTestId,pMid,v20,z1,currentTool\WObj:=wobj0;
-            EGMMoveL egmTestId,pEnd,v20,fine,currentTool\WObj:=wobj0;
+            !
+            ! One continuous move: no intermediate fine stop, no reversal, so
+            ! the EGM stream is never paused in the middle of the session.
+            EGMMoveL egmTestId,pEnd,v5,fine,currentTool\WObj:=wobj0;
 
             EGMReset egmTestId;
             WaitTime 0.2;

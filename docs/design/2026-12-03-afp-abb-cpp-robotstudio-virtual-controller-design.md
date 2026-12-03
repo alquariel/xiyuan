@@ -1,6 +1,6 @@
 # RobotStudio Virtual Controller Commissioning Design
 
-Date: 2026-12-01
+Date: 2026-12-03
 
 Status: Implemented. This document describes why and how the AFP_ABB_CPP host
 application and the RAPID modules were adapted so the EGM pressure
@@ -9,7 +9,7 @@ virtual controller (VC), and how to switch the same code base between the real
 IRC5 cell and the virtual environment.
 
 The as-built code changes are listed in
-`docs/plans/2026-12-01-afp-abb-cpp-robotstudio-virtual-controller-implementation.md`.
+`docs/plans/2026-12-03-afp-abb-cpp-robotstudio-virtual-controller-implementation.md`.
 
 ---
 
@@ -25,6 +25,10 @@ Goals:
   no pressure DDS source exists in the virtual cell.
 - Provide a standalone RAPID test path module that verifies the sign and
   magnitude of the EGM path correction.
+- Provide a synthetic DDS pressure feeder so the full closed-loop PI path can
+  be exercised on the virtual controller without a real sensor.
+- Resolve `RAPID 41830` (UDP send failure) during EGM path execution via
+  drain-before-close and watchdog auto-restart.
 
 Non-goals:
 
@@ -122,7 +126,77 @@ and the correction path cannot be exercised. A debug-only field was added:
 This keeps the debug injection inside the existing 48 ms beat and inside the
 existing safety limits; no new output path is introduced.
 
-### 4.4 Monitoring
+### 4.4 Synthetic DDS pressure feeder
+
+A host-side tool was added to publish synthetic `AfpPressureSample` DDS
+messages so the full closed-loop PI path can be exercised on the virtual
+controller **without a real pressure sensor**. The feeder is a standalone
+executable (`build/egm_pressure_feeder.exe`) that links against the same
+repository-generated Fast DDS types that `PressureSampleSubscriber` expects;
+no external Python DDS binding is required.
+
+Protocol match with the production pipeline:
+
+| Item | Feeder value | Production value |
+| --- | --- | --- |
+| DDS type | `AfpPressureSample` | same |
+| Topic | `afp.pressure.sample` | same |
+| Domain | `0` | same |
+| QoS | `RELIABLE`, `data_sharing().off()` | RELIABLE |
+
+Supported command-line patterns drive specific PI controller behaviours:
+
+| Pattern | CLI | PI behaviour exercised |
+| --- | --- | --- |
+| Constant | `--pattern constant --mean 1.5 --duration 30` | Steady-state setpoint tracking |
+| Step-up | `--pattern step --mean 1.5 --step 2.5 --step-at 3` | `mean > setpoint` → `z_corr` ramps **up** (compress) |
+| Step-down | `--pattern step --mean 2.5 --step 1.5 --step-at 3` | `mean < setpoint` → `z_corr` goes **negative** (press down) |
+| Sine | `--pattern sine --mean 1.8 --amplitude 0.3 --period 5` | Dynamic response, phase lag, oscillation margin |
+| Stale-drop | `--drop-at 5` (any pattern) | Sample goes stale → PI ramps to zero within `stale_timeout_ms` |
+
+Each sample fills all nine `AfpPressureSample` fields so the
+`pressureSubscriber_.snapshot()` path is identical to production:
+`timestamp_ms`, monotonic `sample_sequence`, `raw_value`, `mean_value`,
+`variance_value`, `standard_deviation_value`, `peak_value`,
+`window_ready=true`, `sensor_running=true`. Sine patterns also populate
+`variance`/`std_dev` so the subscriber receives realistic statistical data.
+
+The feeder is not a build prerequisite of `AFP_ABB_CPP.exe`; it is a separate
+target in `CMakeLists.txt` (`egm_pressure_feeder`) that shares the same Fast
+DDS package and generated type headers.
+
+### 4.5 UDP watchdog auto-restart and socket drain for 41830 fixes
+
+Two runtime robustness features were added to address `RAPID 41830` (UDP send
+failure) seen during mid-path EGM execution and after host restarts:
+
+**Watchdog auto-restart** (`EgmPressureController::refreshStatus`): the 100 ms
+status timer checks whether `serverThread_` is still alive while
+`listening_=true && stopping_=false`. If the thread has finished (e.g. socket
+bind failed, uncaught exception inside the UDP loop), it is joined, deleted,
+and `launchServerThread()` creates a new one. Restart attempts are rate-limited
+to **once per second** via `lastRestartAttempt_`. This means a transient UDP
+failure does not require the operator to click **Start Listening** again; the
+next RAPID `EGMMoveL` finds a fresh listener.
+
+**Drain-before-close** (`EgmPressureController::tryFinishStop`): the previous
+`stopListening()` called `requestStop()` on the socket immediately, which
+closed the bound port while the robot was still inside an `EGMMoveL` segment.
+The robot's next `sendto` received `ICMP port unreachable` and the FlexPendant
+logged `41830`. The new sequence:
+
+1. `stopListening()` sets `correctionEnabled_=false`, clears `listening_`
+2. PI ramps `z_corr` to zero over `rampRateMmPerS` (max 2 s)
+3. Then fires `tryFinishStop` which **does not close the socket** until either:
+   - the EGM stream has been **silent ≥1500 ms** (robot finished or paused), or
+   - the hard deadline of **30 s** has elapsed (safety fallback)
+4. Only then `stopWorkerNow()` closes the socket and tears down DDS
+
+With this sequence, the robot never sees a closed port mid-send, and `z_corr`
+is already zero when the path ends so no residual correction lingers into the
+next motion segment.
+
+### 4.6 Monitoring
 
 `robot.monitor.enabled=false` in the virtual environment. The PC does not open
 the TASK2 monitoring socket and the TASK2 RAPID task does not need to run.
@@ -195,6 +269,11 @@ For EGM path correction the External Motion Interface Data record must have
 
 ## 6. Verification Concept
 
+### 6.1 Open-loop tests (manual_z_corr_mm debug override)
+
+These verify the EGM link health, sign convention, and path-correction
+direction without requiring DDS pressure data.
+
 | Case | Setup | Pass criterion |
 | --- | --- | --- |
 | Baseline | `manual_z_corr_mm=0`, correction enabled | TCP follows the nominal 40 mm path (`X` decreases by about 40 mm); correction output 0.000 mm |
@@ -204,6 +283,29 @@ For EGM path correction the External Motion Interface Data record must have
 Observed during commissioning: a 40 mm `-X` path ran from `X≈1029` to
 `X≈989` and stopped by itself at `ENDPROC`; 772 `EgmRobot` frames were
 received and 772 `EgmSensor` replies were sent.
+
+### 6.2 Closed-loop PI tests (synthetic pressure feeder)
+
+These require `egm_pressure_feeder.exe` running alongside
+`AFP_ABB_CPP.exe`. Set `manual_z_corr_mm=0.0` first so the PID path is active.
+Recommended PI tunings for initial tests: `target_pressure=1.5`, `kp=0.05`,
+`ki=0.5`, `kd=0`.
+
+| Case | Feeder command | Setup | Pass criterion |
+| --- | --- | --- | --- |
+| Steady-state | `--pattern constant --mean 1.5 --duration 30` | `target_pressure=1.5`, correction enabled | `z_corr` converges to a small stable offset (PI nulls the error); "Pressure DDS" status shows OK |
+| Step-up → compress | `--pattern step --mean 1.5 --step 2.5 --step-at 3 --duration 20` | `target_pressure=1.5`, correction enabled | After t=3 s, `z_corr` ramps **positive** at ≤0.1 mm/cycle (`dz_max`), peaks ≤3 mm (`z_max`); pressure mean tracks 2.5 bar |
+| Step-down → press down | `--pattern step --mean 2.5 --step 1.5 --step-at 3 --duration 20` | `target_pressure=1.5`, correction enabled | After t=3 s, `z_corr` goes **negative** (press down); robot TCP Z shows downward offset |
+| Sine response | `--pattern sine --mean 1.8 --amplitude 0.3 --period 5 --duration 20` | `target_pressure=1.8`, correction enabled | `z_corr` follows the pressure oscillation with phase lag; no unstable growth |
+| Stale sample timeout | `--pattern constant --mean 2.5 --drop-at 5 --duration 15` | `target_pressure=2.5`, correction enabled | After t=5 s, pressure goes stale; within 300 ms (`stale_timeout_ms`) `z_corr` ramps to 0; "Pressure DDS" shows Degraded |
+
+### 6.3 41830 error verification
+
+| Case | Setup | Pass criterion |
+| --- | --- | --- |
+| No 41830 on continuous path | Single 80 mm `EGMMoveL` with no mid `fine` stop | Robot completes at `ENDPROC`; EGM frame count ≈330 (16 s × ~6.9 fps); no FlexPendant `41830` |
+| Drain-before-close | Click **Stop Listening** mid-path | Robot does not see port close during the active segment; `z_corr` returns to zero before the next `EGMMoveL` |
+| Watchdog recovery | Force UDP thread exit (e.g. close host app briefly then re-open) | Next `EGMMoveL` finds a fresh listener within 1 s; no manual "Start Listening" required |
 
 ---
 
@@ -222,6 +324,15 @@ received and 772 `EgmSensor` replies were sent.
 - **Virtual station not attached**: the 3D robot may not move even though the
   controller executes the path. Mitigation: judge by `TPWrite` coordinates and
   EGM frame counters.
+- **41830 UDP send mid-path**: host app closed/restarted during an active
+  `EGMMoveL` → robot sees `ICMP port unreachable`. Mitigation: keep
+  `AFP_ABB_CPP.exe` running while RAPID executes; drain-before-close waits for
+  1500 ms of silence before the socket closes. **Unfixable in code if the host
+  is terminated abruptly** — the robot cannot distinguish "host is gone" from
+  "host is not listening yet".
+- **UDP thread death**: socket bind failure or uncaught exception inside the
+  UDP loop. Mitigation: watchdog auto-restart fires within 1 s, rate-limited
+  by `lastRestartAttempt_` to prevent crash loops.
 
 ---
 

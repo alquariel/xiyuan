@@ -74,6 +74,15 @@ bool EgmPressureController::startListening() {
 
     // UDP 收发与 PI 计算必须在专用线程内完成，不在 Qt 主线程
     // （主线程可能被 PLC 打印确认流程阻塞数秒）。
+    launchServerThread();
+
+    listening_ = true;
+    stopping_ = false;
+    refreshStatus();
+    return true;
+}
+
+void EgmPressureController::launchServerThread() {
     serverThread_ = QThread::create([this]() {
         QString error;
         const bool ok = server_.run(
@@ -88,11 +97,6 @@ bool EgmPressureController::startListening() {
     });
     serverThread_->setObjectName("EgmUdpServer");
     serverThread_->start();
-
-    listening_ = true;
-    stopping_ = false;
-    refreshStatus();
-    return true;
 }
 
 void EgmPressureController::stopListening() {
@@ -108,7 +112,24 @@ void EgmPressureController::stopListening() {
     // 先让 PI 按 rampRate 平滑回零，再断开 UDP，避免控制器因 EGM 超时急停。
     const double rate = std::max(0.1, config_.rampRateMmPerS);
     const double rampMs = std::min(2000.0, config_.zMaxMm / rate * 1000.0) + 100.0;
-    QTimer::singleShot(static_cast<int>(rampMs), this, &EgmPressureController::stopWorkerNow);
+    stopDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    QTimer::singleShot(static_cast<int>(rampMs), this, &EgmPressureController::tryFinishStop);
+}
+
+void EgmPressureController::tryFinishStop() {
+    if (!stopping_) {
+        return;
+    }
+
+    // 只要机器人还在发帧就不关闭 socket：先回零继续应答，等链路空闲
+    // 1.5 s 后再真正退出，避免 RAPID 在 fine 停点/换段时收到 41830。
+    const EgmUdpServerStatus server = server_.status();
+    const bool robotIdle = !server.robotSeen || server.lastReceiveAgeMs >= 1500.0;
+    if (robotIdle || std::chrono::steady_clock::now() >= stopDeadline_) {
+        stopWorkerNow();
+        return;
+    }
+    QTimer::singleShot(200, this, &EgmPressureController::tryFinishStop);
 }
 
 void EgmPressureController::setControlParameters(double setpoint, double kp, double ki,
@@ -174,6 +195,28 @@ EgmPressureController::Status EgmPressureController::status() const {
 }
 
 void EgmPressureController::refreshStatus() {
+    // 看门狗（监听常开）：若 UDP 工作线程因绑定失败等原因意外退出，
+    // 每秒最多自动重启一次，下一次 RAPID 运行无需人工再点"开始监听"。
+    if (listening_ && !stopping_) {
+        const bool threadDead =
+            serverThread_ == nullptr ||
+            (!serverThread_->isRunning() && serverThread_->isFinished());
+        if (threadDead) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool canRetry =
+                lastRestartAttempt_.time_since_epoch().count() == 0 ||
+                std::chrono::duration<double>(now - lastRestartAttempt_).count() >= 1.0;
+            if (canRetry) {
+                lastRestartAttempt_ = now;
+                if (serverThread_ != nullptr) {
+                    serverThread_->wait(1000);
+                    delete serverThread_;
+                    serverThread_ = nullptr;
+                }
+                launchServerThread();
+            }
+        }
+    }
     emit statusChanged(status());
 }
 

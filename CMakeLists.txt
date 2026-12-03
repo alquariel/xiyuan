@@ -675,6 +675,21 @@ add_custom_command(TARGET pressure_probe POST_BUILD
             $<TARGET_FILE_DIR:pressure_probe>/lib
 )
 
+add_executable(egm_pressure_feeder
+    src/tools/egm_pressure_feeder.cpp
+    src/pressure/generated/PressureSamplePubSubTypes.cxx
+    src/pressure/generated/PressureSampleTypeObjectSupport.cxx
+)
+target_include_directories(egm_pressure_feeder PRIVATE src src/pressure/generated)
+target_link_libraries(egm_pressure_feeder PRIVATE fastdds)
+add_custom_command(TARGET egm_pressure_feeder POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_RUNTIME_DLLS:egm_pressure_feeder>
+            $<TARGET_FILE_DIR:egm_pressure_feeder>
+    COMMAND_EXPAND_LISTS
+    COMMENT "Deploying runtime DLLs next to egm_pressure_feeder.exe"
+)
+
 add_executable(test_high_speed_camera_client
     tests/test_high_speed_camera_client.cpp
     src/camera/HighSpeedCameraClient.cpp

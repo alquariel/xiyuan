@@ -71,6 +71,8 @@ private:
     double computeCorrection(const EgmRobotFrame& frame, double dtSeconds);
     void refreshStatus();
     void stopWorkerNow();
+    void launchServerThread();
+    void tryFinishStop();
 
     EgmPressureConfig config_;
     PressureSampleSubscriber pressureSubscriber_;
@@ -90,6 +92,10 @@ private:
     // 仅调试用：手动 z_corr 覆盖的当前输出。
     double manualOutputMm_ = 0.0;
     std::chrono::steady_clock::time_point lastFrameAt_{};
+    // 看门狗：限制自动重启 UDP 工作线程的频率。
+    std::chrono::steady_clock::time_point lastRestartAttempt_{};
+    // 停止监听时等待机器人停止发帧的截止时间。
+    std::chrono::steady_clock::time_point stopDeadline_{};
 
     bool listening_ = false;
     bool stopping_ = false;
