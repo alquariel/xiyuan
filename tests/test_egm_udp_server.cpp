@@ -84,7 +84,7 @@ private slots:
 
 void TestEgmUdpServer::codecEncodesGoldenSensorBytes() {
     // seqno / tm / pos.z / age 与 Python egm_pb2 完全一致。
-    const std::string encoded = egm::encodeSensorPathCorr(7, 12345, 1.25, 48);
+    const std::string encoded = egm::encodeSensorPathCorr(7, 12345, egm::PathCorrection{0.0, 0.0, 1.25}, 48);
     QCOMPARE(toHex(encoded), QString::fromLatin1(kGoldenSensorHex));
 }
 
@@ -110,7 +110,7 @@ void TestEgmUdpServer::codecDecodesGoldenRobotFrame() {
 void TestEgmUdpServer::noReplyBeforeFirstRobotFrame() {
     egm::EgmUdpServerConfig config;
     config.listenPort = 36510;
-    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return 0.0; });
+    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return egm::PathCorrection{}; });
 
     QVERIFY(waitFor([&] { return running.server.status().listening; }));
 
@@ -128,7 +128,7 @@ void TestEgmUdpServer::repliesWithPathCorrectionMessage() {
     egm::EgmUdpServerConfig config;
     config.listenPort = 36511;
     config.correctionAgeMs = 48;
-    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return 1.25; });
+    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return egm::PathCorrection{0.0, 0.0, 1.25}; });
 
     QVERIFY(waitFor([&] { return running.server.status().listening; }));
 
@@ -166,7 +166,7 @@ void TestEgmUdpServer::repliesWithPathCorrectionMessage() {
 void TestEgmUdpServer::seqnoIncrementsOncePerFrame() {
     egm::EgmUdpServerConfig config;
     config.listenPort = 36512;
-    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return 0.0; });
+    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return egm::PathCorrection{}; });
     QVERIFY(waitFor([&] { return running.server.status().listening; }));
 
     QUdpSocket client;
@@ -193,7 +193,7 @@ void TestEgmUdpServer::clampsCorrectionToHardLimit() {
     egm::EgmUdpServerConfig config;
     config.listenPort = 36513;
     config.hardZLimitMm = 3.0;
-    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return 99.0; });
+    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return egm::PathCorrection{0.0, 0.0, 99.0}; });
     QVERIFY(waitFor([&] { return running.server.status().listening; }));
 
     QUdpSocket client;
@@ -216,7 +216,7 @@ void TestEgmUdpServer::reportsLinkTimeoutAndStopsReplying() {
     egm::EgmUdpServerConfig config;
     config.listenPort = 36514;
     config.receiveTimeoutMs = 100;
-    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return 0.5; });
+    RunningServer running(config, [](const egm::EgmRobotFrame&, double) { return egm::PathCorrection{0.0, 0.0, 0.5}; });
     QVERIFY(waitFor([&] { return running.server.status().listening; }));
 
     QUdpSocket client;

@@ -1,6 +1,7 @@
 #include "egm/PressurePiController.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace egm {
 
@@ -25,6 +26,7 @@ void PressurePiController::reset() {
     outputMm_ = 0.0;
     integralTerm_ = 0.0;
     prevPressure_ = 0.0;
+    lastRawPressure_ = 0.0;
     hasPrevPressure_ = false;
     saturated_ = false;
 }
@@ -46,51 +48,58 @@ double PressurePiController::update(const PressurePiInput& input, double dtSecon
         return outputMm_;
     }
 
-    const double error = input.pressureMean - config_.setpoint;
-
-    // 微分项：对测量值求导（设定值恒定时等价于误差微分），避免设定值跳变产生冲击；
-    // 首帧没有历史值，微分输出为 0，避免启用瞬间出现尖峰。
-    double derivative = 0.0;
-    if (config_.kd > 0.0) {
-        if (hasPrevPressure_) {
-            derivative = clampValue(
-                config_.kd * (input.pressureMean - prevPressure_) / dtSeconds,
-                -config_.zMaxMm, config_.zMaxMm);
-        }
+    // 压力低通：alpha 越小越平滑；alpha = 1 表示不滤波；非法值按不滤波处理。
+    const bool hadPrev = hasPrevPressure_;
+    double alpha = config_.filterAlpha;
+    if (!(alpha > 0.0 && alpha <= 1.0)) {
+        alpha = 1.0;
+    }
+    if (!hasPrevPressure_) {
         prevPressure_ = input.pressureMean;
         hasPrevPressure_ = true;
+    } else {
+        prevPressure_ = alpha * input.pressureMean + (1.0 - alpha) * prevPressure_;
+    }
+    const double pressure = prevPressure_;
+
+    // 压力误差（死区内视为 0）。
+    double error = pressure - config_.setpoint;
+    if (std::abs(error) < config_.deadband) {
+        error = 0.0;
     }
 
-    // 条件积分：先试算，再由饱和判断决定是否提交。
+    // 微分阻尼项：对测量值求导，首帧为 0，避免启用瞬间尖峰。
+    double derivative = 0.0;
+    if (config_.kd > 0.0 && hadPrev) {
+        derivative = clampValue(config_.kd * (pressure - lastRawPressure_) / dtSeconds,
+                                -config_.zMaxMm, config_.zMaxMm);
+    }
+    lastRawPressure_ = pressure;
+
+    // 积分项试算（夹在 ±zMax 内，防止 windup）。
+    // 积分项试算：积分项 + 积分项系数 * 误差 * 时间间隔。
     const double integralNext = clampValue(
         integralTerm_ + config_.ki * error * dtSeconds,
         -config_.zMaxMm,
         config_.zMaxMm);
 
-    double raw = config_.kp * error + derivative + integralNext;
-    const bool saturatedPositive = raw > config_.zMaxMm;
-    const bool saturatedNegative = raw < -config_.zMaxMm;
+    // 导纳式速度增量：本周期沿法向的位移增量，再按 dzMax 限速。
+    // 导纳式速度增量：比例项 * 误差 + 微分项 * 误差导数 + 积分项。
+    double delta = config_.kp * error + derivative + integralNext;
+    delta = clampValue(delta, -config_.dzMaxPerCycleMm, config_.dzMaxPerCycleMm);
 
-    // 饱和且误差方向会加剧饱和 -> 冻结积分（抗 windup）。
-    const bool freezeIntegral =
-        (saturatedPositive && error > 0.0) || (saturatedNegative && error < 0.0);
+    // 积分成累计高度，并按 zMax 限幅。
+    const double heightNext = clampValue(outputMm_ + delta, -config_.zMaxMm, config_.zMaxMm);
 
-    if (!freezeIntegral) {
+    // 已达上限且误差方向继续加剧饱和 -> 冻结积分（anti-windup）。
+    const bool saturatedPositive = heightNext >= config_.zMaxMm && error > 0.0;
+    const bool saturatedNegative = heightNext <= -config_.zMaxMm && error < 0.0;
+    if (!saturatedPositive && !saturatedNegative) {
         integralTerm_ = integralNext;
-        raw = config_.kp * error + derivative + integralTerm_;
-    } else {
-        raw = config_.kp * error + derivative + integralTerm_;
     }
 
-    saturated_ = raw > config_.zMaxMm || raw < -config_.zMaxMm;
-
-    const double clamped = clampValue(raw, -config_.zMaxMm, config_.zMaxMm);
-
-    // 速率限制：每周期变化量不超过 dzMaxPerCycleMm。
-    const double lower = std::max(outputMm_ - config_.dzMaxPerCycleMm, -config_.zMaxMm);
-    const double upper = std::min(outputMm_ + config_.dzMaxPerCycleMm, config_.zMaxMm);
-    outputMm_ = clampValue(clamped, lower, upper);
-
+    outputMm_ = heightNext;
+    saturated_ = std::abs(outputMm_) >= config_.zMaxMm - 1e-12;
     return outputMm_;
 }
 

@@ -4,8 +4,33 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace egm {
+
+namespace {
+
+// 把工具 +Z 轴由四元数（w,x,y,z）旋转到基坐标系，得到单位法向量。
+// 退化（零四元数）时回退到 (0,0,1)，保证输出仍然有限。
+void toolNormal(double w, double x, double y, double z, double* nx, double* ny, double* nz) {
+    const double norm = std::sqrt(w * w + x * x + y * y + z * z);
+    if (norm <= 1e-9) {
+        *nx = 0.0;
+        *ny = 0.0;
+        *nz = 1.0;
+        return;
+    }
+    w /= norm;
+    x /= norm;
+    y /= norm;
+    z /= norm;
+    // R * (0,0,1)
+    *nx = 2.0 * (w * y + x * z);
+    *ny = 2.0 * (y * z - w * x);
+    *nz = 1.0 - 2.0 * (x * x + y * y);
+}
+
+}  // namespace
 
 EgmPressureController::EgmPressureController(EgmPressureConfig config, QObject* parent)
     : QObject(parent),
@@ -24,6 +49,8 @@ EgmPressureController::EgmPressureController(EgmPressureConfig config, QObject* 
     piConfig_.kd = config_.kd;
     piConfig_.zMaxMm = config_.zMaxMm;
     piConfig_.dzMaxPerCycleMm = config_.dzMaxPerCycleMm;
+    piConfig_.filterAlpha = config_.filterAlpha;
+    piConfig_.deadband = config_.deadband;
     piConfig_.staleTimeoutMs = config_.staleTimeoutMs;
     piConfig_.rampRateMmPerS = config_.rampRateMmPerS;
 
@@ -239,8 +266,8 @@ void EgmPressureController::stopWorkerNow() {
     emit statusChanged(status());
 }
 
-double EgmPressureController::computeCorrection(const EgmRobotFrame& frame, double dtSeconds) {
-    Q_UNUSED(frame);
+PathCorrection EgmPressureController::computeCorrection(const EgmRobotFrame& frame,
+                                                        double dtSeconds) {
     const auto now = std::chrono::steady_clock::now();
     if (lastFrameAt_.time_since_epoch().count() != 0) {
         const double gapMs =
@@ -271,7 +298,7 @@ double EgmPressureController::computeCorrection(const EgmRobotFrame& frame, doub
         manualOutputMm_ = (manualOutputMm_ < target)
                               ? std::min(target, manualOutputMm_ + step)
                               : std::max(target, manualOutputMm_ - step);
-        return manualOutputMm_;
+        return PathCorrection{0.0, 0.0, manualOutputMm_};
     }
     manualOutputMm_ = 0.0;
 
@@ -286,7 +313,18 @@ double EgmPressureController::computeCorrection(const EgmRobotFrame& frame, doub
     input.sampleValid = pressure.valid && pressure.windowReady && pressure.sensorRunning;
     input.sampleAgeMs = snapshotAgeMs(pressure.receivedAt, now);
     input.correctionEnabled = enabled;
-    return pi_.update(input, dtSeconds);
+
+    // 导纳 PI：压力误差 -> 沿工具法向的累计高度修正 h_offset（mm）。
+    const double heightMm = pi_.update(input, dtSeconds);
+
+    // 把标量高度修正投影到基坐标系下的工具法向方向。
+    double nx = 0.0;
+    double ny = 0.0;
+    double nz = 1.0;
+    if (frame.feedbackValid) {
+        toolNormal(frame.fbQ1, frame.fbQ2, frame.fbQ3, frame.fbQ4, &nx, &ny, &nz);
+    }
+    return PathCorrection{heightMm * nx, heightMm * ny, heightMm * nz};
 }
 
 }  // namespace egm

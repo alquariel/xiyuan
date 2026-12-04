@@ -68,7 +68,7 @@ bool EgmUdpServer::run(const CorrectionHandler& handler, QString* errorMessage) 
     quint64 framesReceived = 0;
     quint64 framesSent = 0;
     EgmRobotFrame lastRobot;
-    double lastSentZ = 0.0;
+    PathCorrection lastSent;
 
     const double fallbackDt = static_cast<double>(config_.controlPeriodMs) / 1000.0;
 
@@ -88,7 +88,8 @@ bool EgmUdpServer::run(const CorrectionHandler& handler, QString* errorMessage) 
                 status.framesReceived = framesReceived;
                 status.framesSent = framesSent;
                 status.lastRobotSeqno = lastRobot.seqno;
-                status.lastSentZMm = lastSentZ;
+                status.lastSentCorrection = lastSent;
+                status.lastSentZMm = lastSent.z;
                 status.lastReceiveAgeMs = ageMs;
                 status.lastRobot = lastRobot;
                 setStatus(status);
@@ -126,20 +127,28 @@ bool EgmUdpServer::run(const CorrectionHandler& handler, QString* errorMessage) 
 
             lastRobot = frame;
 
-            double zCorr = handler != nullptr ? handler(lastRobot, dtSeconds) : 0.0;
-            zCorr = clampValue(zCorr, config_.hardZLimitMm);
+            double dx = 0.0;
+            double dy = 0.0;
+            double dz = 0.0;
+            if (handler != nullptr) {
+                const PathCorrection corr = handler(lastRobot, dtSeconds);
+                dx = clampValue(corr.x, config_.hardZLimitMm);
+                dy = clampValue(corr.y, config_.hardZLimitMm);
+                dz = clampValue(corr.z, config_.hardZLimitMm);
+            }
+            const PathCorrection correction{dx, dy, dz};
 
             const quint32 tmMs = static_cast<quint32>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - startedAt).count());
             // seqno 每成功发送一帧只自增一次。
             const std::string encoded = encodeSensorPathCorr(
-                nextSeqno, tmMs, zCorr, static_cast<quint32>(config_.correctionAgeMs));
+                nextSeqno, tmMs, correction, static_cast<quint32>(config_.correctionAgeMs));
             ++nextSeqno;
 
             socket.writeDatagram(
                 encoded.data(), static_cast<qint64>(encoded.size()), peerAddress, peerPort);
             ++framesSent;
-            lastSentZ = zCorr;
+            lastSent = correction;
 
             EgmUdpServerStatus status;
             status.listening = true;
@@ -148,7 +157,8 @@ bool EgmUdpServer::run(const CorrectionHandler& handler, QString* errorMessage) 
             status.framesReceived = framesReceived;
             status.framesSent = framesSent;
             status.lastRobotSeqno = lastRobot.seqno;
-            status.lastSentZMm = lastSentZ;
+            status.lastSentCorrection = lastSent;
+            status.lastSentZMm = lastSent.z;
             status.lastReceiveAgeMs = 0.0;
             status.lastRobot = lastRobot;
             setStatus(status);
@@ -163,7 +173,8 @@ bool EgmUdpServer::run(const CorrectionHandler& handler, QString* errorMessage) 
     stopped.framesReceived = framesReceived;
     stopped.framesSent = framesSent;
     stopped.lastRobotSeqno = lastRobot.seqno;
-    stopped.lastSentZMm = lastSentZ;
+    stopped.lastSentCorrection = lastSent;
+    stopped.lastSentZMm = lastSent.z;
     stopped.lastRobot = lastRobot;
     setStatus(stopped);
     return true;

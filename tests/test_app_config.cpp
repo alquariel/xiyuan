@@ -11,6 +11,8 @@ class TestAppConfig : public QObject {
 private slots:
     void loadsExpectedSections();
     void supportsStringTransport();
+    void environmentProfileOverridesBaseConfig();
+    void unknownEnvironmentKeepsBaseConfig();
     void loadsRobotMonitorConfig();
     void loadsRobotMonitorDdsConfig();
     void invalidRobotMonitorConfigFallsBackToDefaults();
@@ -93,6 +95,73 @@ void TestAppConfig::supportsStringTransport() {
 
     QVERIFY(config.isLoaded());
     QCOMPARE(config.robot.transportType, QString("socket"));
+}
+
+void TestAppConfig::environmentProfileOverridesBaseConfig() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir root(tempDir.path());
+    QVERIFY(root.mkpath("config"));
+
+    QFile file(root.filePath("config/env_config.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QTextStream stream(&file);
+    stream << R"({
+        "environment": "sim",
+        "environments": {
+            "real": {
+                "robot": {"ip": "10.0.0.1"},
+                "ftp": {"ip": "10.0.0.1", "local_home_dir": ""},
+                "egm_pressure": {"robot_ip": "10.0.0.1"}
+            },
+            "sim": {
+                "robot": {"ip": "127.0.0.1", "transport": {"type": "socket"}},
+                "ftp": {"ip": "127.0.0.1", "local_home_dir": "D:/virtual/HOME"},
+                "egm_pressure": {"robot_ip": "127.0.0.1"}
+            }
+        },
+        "robot": {"ip": "10.0.0.1", "port_motion": 5010, "transport": {"type": "plc"}},
+        "ftp": {"ip": "10.0.0.1", "port": 21, "local_home_dir": ""},
+        "egm_pressure": {"robot_ip": "10.0.0.1"}
+    })";
+    file.close();
+
+    const AppConfig config = AppConfig::load(AppPaths(root.absolutePath()));
+
+    QVERIFY(config.isLoaded());
+    QCOMPARE(config.environment, QString("sim"));
+    QCOMPARE(config.robot.ip, QString("127.0.0.1"));
+    QCOMPARE(config.robot.portMotion, 5010);
+    QCOMPARE(config.robot.transportType, QString("socket"));
+    QCOMPARE(config.ftp.ip, QString("127.0.0.1"));
+    QCOMPARE(config.ftp.port, 21);
+    QCOMPARE(config.ftp.localHomeDir, QString("D:/virtual/HOME"));
+    QCOMPARE(config.egmPressure.robotIp, QString("127.0.0.1"));
+    QVERIFY(config.warnings().isEmpty());
+}
+
+void TestAppConfig::unknownEnvironmentKeepsBaseConfig() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir root(tempDir.path());
+    QVERIFY(root.mkpath("config"));
+
+    QFile file(root.filePath("config/env_config.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QTextStream stream(&file);
+    stream << R"({
+        "environment": "lab",
+        "environments": {"sim": {"robot": {"ip": "127.0.0.1"}}},
+        "robot": {"ip": "10.0.0.9"}
+    })";
+    file.close();
+
+    const AppConfig config = AppConfig::load(AppPaths(root.absolutePath()));
+
+    QVERIFY(config.isLoaded());
+    QCOMPARE(config.environment, QString("lab"));
+    QCOMPARE(config.robot.ip, QString("10.0.0.9"));
+    QVERIFY(config.warnings().join('\n').contains("environment \"lab\""));
 }
 
 void TestAppConfig::loadsRobotMonitorConfig() {

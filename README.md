@@ -196,6 +196,28 @@ config\env_config.json
 
 relative to the executable folder. Edit the copied config file before running on a machine with different PLC, robot, camera, FTP, or serial settings.
 
+### Real / Virtual Environment Switch
+
+`environment` selects one of the profiles under `environments`, so every host-side real/virtual-controller value changes together:
+
+```json
+"environment": "sim",
+"environments": {
+  "real": {
+    "robot": {"ip": "192.168.0.104", "transport": {"type": "plc"}},
+    "ftp": {"ip": "192.168.0.104", "local_home_dir": ""},
+    "egm_pressure": {"robot_ip": "192.168.0.104"}
+  },
+  "sim": {
+    "robot": {"ip": "127.0.0.1", "transport": {"type": "socket"}},
+    "ftp": {"ip": "127.0.0.1", "local_home_dir": "D:/.../Virtual Controllers/Controller2/HOME"},
+    "egm_pressure": {"robot_ip": "127.0.0.1"}
+  }
+}
+```
+
+The selected profile is merged over the base sections when the file is loaded. It supplies `robot.ip`, `robot.transport.type`, `robot.serial_port.ip`, `ftp.ip`, `ftp.local_home_dir`, and `egm_pressure.robot_ip`; the section values below act as fallbacks. An unknown `environment` value keeps the base values and adds a load warning. Restart the application after changing it.
+
 Pressure settings are in the same file:
 
 ```json

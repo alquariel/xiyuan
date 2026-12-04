@@ -24,7 +24,8 @@ struct EgmUdpServerStatus {
     quint64 framesReceived = 0;
     quint64 framesSent = 0;
     quint32 lastRobotSeqno = 0;
-    double lastSentZMm = 0.0;
+    PathCorrection lastSentCorrection;   // 最近一次发出的三维修正向量
+    double lastSentZMm = 0.0;            // = lastSentCorrection.z，界面兼容字段
     double lastReceiveAgeMs = 0.0;
     EgmRobotFrame lastRobot;
 };
@@ -37,8 +38,8 @@ struct EgmUdpServerStatus {
 //   - 超过 receiveTimeoutMs 未收到新帧时停止发送并置 linkTimeout。
 class EgmUdpServer final {
 public:
-    // 返回本周期 z 修正量（mm）。dtSeconds 为相邻两帧的实际间隔。
-    using CorrectionHandler = std::function<double(const EgmRobotFrame& frame, double dtSeconds)>;
+    // 返回本周期沿法向的三维修正量（mm）。dtSeconds 为相邻两帧的实际间隔。
+    using CorrectionHandler = std::function<PathCorrection(const EgmRobotFrame& frame, double dtSeconds)>;
 
     explicit EgmUdpServer(EgmUdpServerConfig config);
     ~EgmUdpServer();

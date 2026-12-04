@@ -309,16 +309,17 @@ bool parseMciState(Reader& reader, EgmRobotFrame& frame) {
 
 }  // namespace
 
-std::string encodeSensorPathCorr(quint32 seqno, quint32 tmMs, double zMm, quint32 ageMs) {
+std::string encodeSensorPathCorr(quint32 seqno, quint32 tmMs, const PathCorrection& pos,
+                                 quint32 ageMs) {
     // EgmCartesian: proto2 required double x/y/z，按官方生成代码总是序列化。
-    std::string pos;
-    appendDouble(pos, 1, 0.0);
-    appendDouble(pos, 2, 0.0);
-    appendDouble(pos, 3, zMm);
+    std::string cartesian;
+    appendDouble(cartesian, 1, pos.x);
+    appendDouble(cartesian, 2, pos.y);
+    appendDouble(cartesian, 3, pos.z);
 
     // EgmPathCorr: required pos + required age。
     std::string pathCorr;
-    appendLengthDelimited(pathCorr, 1, pos);
+    appendLengthDelimited(pathCorr, 1, cartesian);
     appendVarintField(pathCorr, 2, ageMs);
 
     // EgmHeader: seqno / tm / mtype。

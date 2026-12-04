@@ -68,7 +68,7 @@ signals:
     void statusChanged(const egm::EgmPressureController::Status& status);
 
 private:
-    double computeCorrection(const EgmRobotFrame& frame, double dtSeconds);
+    PathCorrection computeCorrection(const EgmRobotFrame& frame, double dtSeconds);
     void refreshStatus();
     void stopWorkerNow();
     void launchServerThread();

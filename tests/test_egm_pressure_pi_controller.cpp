@@ -36,6 +36,8 @@ private slots:
     void nonPositiveDtKeepsPreviousOutput();
     void derivativeReactsToPressureRise();
     void resetClearsDerivativeState();
+    void lowPassSmoothsPressure();
+    void deadbandSuppressesSmallError();
 };
 
 void TestPressurePiController::disabledKeepsZeroOutput() {
@@ -216,6 +218,36 @@ void TestPressurePiController::resetClearsDerivativeState() {
 
     controller.reset();
     QVERIFY(closeTo(controller.update(makeInput(5.0), 0.1), 0.0));
+}
+
+void TestPressurePiController::lowPassSmoothsPressure() {
+    egm::PressurePiConfig config;
+    config.setpoint = 0.0;
+    config.kp = 1.0;
+    config.zMaxMm = 100.0;
+    config.dzMaxPerCycleMm = 100.0;
+    config.filterAlpha = 0.5;
+    egm::PressurePiController controller(config);
+
+    // 首帧直接用原始值：h = 1.0 * 10 = 10。
+    QVERIFY(closeTo(controller.update(makeInput(10.0), 0.048), 10.0));
+    // 第二帧滤波后压力 = 0.5*20 + 0.5*10 = 15，增量 15，累计 25。
+    QVERIFY(closeTo(controller.update(makeInput(20.0), 0.048), 25.0));
+}
+
+void TestPressurePiController::deadbandSuppressesSmallError() {
+    egm::PressurePiConfig config;
+    config.setpoint = 0.0;
+    config.kp = 1.0;
+    config.zMaxMm = 100.0;
+    config.dzMaxPerCycleMm = 100.0;
+    config.deadband = 1.0;
+    egm::PressurePiController controller(config);
+
+    // 误差 0.5 < 死区 1.0 -> 不产生修正。
+    QVERIFY(closeTo(controller.update(makeInput(0.5), 0.048), 0.0));
+    // 误差 2.0 > 死区 -> 正常修正。
+    QVERIFY(closeTo(controller.update(makeInput(2.0), 0.048), 2.0));
 }
 
 QTEST_MAIN(TestPressurePiController)

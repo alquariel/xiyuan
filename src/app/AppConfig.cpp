@@ -131,6 +131,23 @@ QByteArray stripLineComments(const QByteArray& input) {
     }
     return output;
 }
+
+// Applies an environment profile on top of the base configuration object.
+// Nested objects are merged key by key; scalars and arrays replace the base
+// value. This lets one "environment" selector switch every real/virtual value.
+void mergeJsonObject(QJsonObject& target, const QJsonObject& overlay) {
+    for (auto it = overlay.constBegin(); it != overlay.constEnd(); ++it) {
+        const QJsonValue overrideValue = it.value();
+        const QJsonValue targetValue = target.value(it.key());
+        if (overrideValue.isObject() && targetValue.isObject()) {
+            QJsonObject merged = targetValue.toObject();
+            mergeJsonObject(merged, overrideValue.toObject());
+            target.insert(it.key(), merged);
+        } else {
+            target.insert(it.key(), overrideValue);
+        }
+    }
+}
 }
 
 AppConfig AppConfig::load(const AppPaths& paths) {
@@ -153,7 +170,25 @@ AppConfig AppConfig::load(const AppPaths& paths) {
         return config;
     }
 
-    const QJsonObject root = document.object();
+    QJsonObject root = document.object();
+
+    // One selector switches every real/virtual-controller value. Its profile
+    // is merged over the base sections before any section is parsed.
+    const QJsonValue environmentValue = root.value("environment");
+    if (environmentValue.isString()) {
+        config.environment = environmentValue.toString().trimmed();
+        if (!config.environment.isEmpty()) {
+            const QJsonObject environments = root.value("environments").toObject();
+            const QJsonValue profile = environments.value(config.environment);
+            if (profile.isObject()) {
+                mergeJsonObject(root, profile.toObject());
+            } else {
+                config.addWarning(
+                    QString("environment \"%1\" has no matching profile under environments; using base values")
+                        .arg(config.environment));
+            }
+        }
+    }
 
     const QJsonObject robot = root.value("robot").toObject();
     config.robot.ip = readString(robot, "ip", config.robot.ip);
@@ -469,6 +504,12 @@ AppConfig AppConfig::load(const AppPaths& paths) {
     config.egmPressure.dzMaxPerCycleMm = readPositiveDouble(
         config, egmPressure, "dz_max_per_cycle_mm", config.egmPressure.dzMaxPerCycleMm,
         "egm_pressure.dz_max_per_cycle_mm");
+    config.egmPressure.filterAlpha = readNonNegativeDouble(
+        config, egmPressure, "filter_alpha", config.egmPressure.filterAlpha,
+        "egm_pressure.filter_alpha");
+    config.egmPressure.deadband = readNonNegativeDouble(
+        config, egmPressure, "deadband", config.egmPressure.deadband,
+        "egm_pressure.deadband");
     config.egmPressure.staleTimeoutMs = readPositiveDouble(
         config, egmPressure, "stale_timeout_ms", config.egmPressure.staleTimeoutMs,
         "egm_pressure.stale_timeout_ms");

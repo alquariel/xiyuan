@@ -240,6 +240,9 @@ struct EgmPressureConfig {
     double kd = 0.0;
     double zMaxMm = 3.0;
     double dzMaxPerCycleMm = 0.1;
+    // 压力低通系数 (0,1]：越小越平滑，1 = 不滤波；死区：误差小于该值视为 0。
+    double filterAlpha = 0.2;
+    double deadband = 0.01;
     double staleTimeoutMs = 300.0;
     double rampRateMmPerS = 5.0;
 
@@ -251,6 +254,11 @@ struct EgmPressureConfig {
 
 class AppConfig {
 public:
+    // Active environment profile from env_config.json ("real" or "sim"). The
+    // selected profile object under "environments" is merged over the base
+    // sections at load time, so one field switches every host-side value.
+    QString environment = "real";
+
     RobotConfig robot;
     FtpConfig ftp;
     PlcConfig plc;

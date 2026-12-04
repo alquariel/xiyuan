@@ -32,7 +32,17 @@ struct EgmRobotFrame {
 //
 // 不引入 protobuf 运行时：现场构建机没有 Visual Studio，vcpkg 无法构建
 // protoc 宿主工具；报文字段固定且很少，自带编解码更易部署与测试。
-std::string encodeSensorPathCorr(quint32 seqno, quint32 tmMs, double zMm, quint32 ageMs);
+
+// 沿路径法向的位置修正向量（mm）。控制器把它加到名义路径上。
+struct PathCorrection {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+};
+
+// 编码 EgmSensorPathCorr（header + pathCorr.pos + age）。pos 为三维修正向量。
+std::string encodeSensorPathCorr(quint32 seqno, quint32 tmMs, const PathCorrection& pos,
+                                 quint32 ageMs);
 
 // 解析失败（截断、非法 wire type）返回 false，且不保证 frame 内容。
 bool decodeEgmRobot(const char* data, std::size_t size, EgmRobotFrame* frame);
